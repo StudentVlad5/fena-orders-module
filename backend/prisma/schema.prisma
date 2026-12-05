@@ -1,0 +1,195 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  EXPIRED
+  REFUNDED
+}
+
+enum EmailStatus {
+  QUEUED
+  SENT
+  FAILED
+}
+
+// --- Довідники (Dictionaries) ---
+
+model CurrencyDict {
+  code      String        @id // "GBP", "EUR"
+  symbol    String        // "£", "€"
+  name      String
+  countries CountryDict[]
+  customers Customer[]
+  orders    Order[]
+
+  @@map("dict_currencies")
+}
+
+model CountryDict {
+  code           String        @id // "GB", "IE"
+  name           String
+  vatRatePercent Int           // 20 for GB, 23 for IE
+  currencyCode   String
+  currency       CurrencyDict  @relation(fields: [currencyCode], references: [code], onDelete: Restrict)
+  customers      Customer[]
+  orders         Order[]
+
+  @@map("dict_countries")
+}
+
+model CategoryDict {
+  code        String           @id // "furniture", "electronics"
+  name        String
+  products    Product[]
+  coupons     DiscountCoupon[]
+  orderItems  OrderItem[]
+
+  @@map("dict_categories")
+}
+
+// --- Основні бізнес-сутності ---
+
+model Customer {
+  id                   String           @id @default(uuid())
+  name                 String
+  email                String           @unique
+  deliveryCountryCode  String
+  deliveryCountry      CountryDict      @relation(fields: [deliveryCountryCode], references: [code], onDelete: Restrict)
+  orderCurrencyCode    String
+  orderCurrency        CurrencyDict     @relation(fields: [orderCurrencyCode], references: [code], onDelete: Restrict)
+  completedOrdersCount Int              @default(0)
+  abandonedOrdersCount Int              @default(0)
+  discountCoupons      DiscountCoupon[]
+  orders               Order[]
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+
+  @@map("customers")
+}
+
+model DiscountCoupon {
+  id                 String        @id @default(uuid())
+  code               String
+  expired            Boolean       @default(false)
+  discountPercentage Int
+  categoryCode       String?
+  category           CategoryDict? @relation(fields: [categoryCode], references: [code], onDelete: Restrict)
+  customerId         String
+  customer           Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  orders             Order[]
+
+  @@unique([customerId, code])
+  @@map("discount_coupons")
+}
+
+model Product {
+  id                        String        @id @default(uuid())
+  name                      String
+  shortDescription          String
+  inStock                   Int
+  allowSellingWhenOutOfStock Boolean      @default(false)
+  categoryCode              String?
+  category                  CategoryDict? @relation(fields: [categoryCode], references: [code], onDelete: Restrict)
+  gbpMinor                  Int?
+  eurMinor                  Int?
+  orderItems                OrderItem[]
+  createdAt                 DateTime      @default(now())
+  updatedAt                 DateTime      @updatedAt
+
+  @@map("products")
+}
+
+model Order {
+  id                   String           @id @default(uuid())
+  orderNumber          String           @unique
+  customerId           String
+  customer             Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  deliveryCountryCode  String
+  deliveryCountry      CountryDict      @relation(fields: [deliveryCountryCode], references: [code], onDelete: Restrict)
+  currencyCode         String
+  currency             CurrencyDict     @relation(fields: [currencyCode], references: [code], onDelete: Restrict)
+  status               OrderStatus      @default(PENDING)
+
+  // Фінансові показники в мінорних одиницях (пенси / центи)
+  subtotalMinor        Int
+  discountMinor        Int              @default(0)
+  taxRatePercent       Int
+  taxMinor             Int
+  totalMinor           Int
+
+  appliedCouponId      String?
+  appliedCoupon        DiscountCoupon?  @relation(fields: [appliedCouponId], references: [id], onDelete: Restrict)
+  appliedCouponCode    String?
+
+  // Ідентифікатори транзакцій платіжного шлюзу (без збереження даних карток)
+  paymentTransactionId String?
+  refundTransactionId  String?
+
+  expiresAt            DateTime
+  paidAt               DateTime?
+  refundedAt           DateTime?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+
+  items                OrderItem[]
+  paymentAttempts      PaymentAttempt[]
+  emailLogs            EmailLog[]
+
+  @@index([status, expiresAt])
+  @@index([customerId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id                  String        @id @default(uuid())
+  orderId             String
+  order               Order         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  productId           String
+  product             Product       @relation(fields: [productId], references: [id], onDelete: Restrict)
+  productName         String
+  productCategoryCode String?
+  productCategory     CategoryDict? @relation(fields: [productCategoryCode], references: [code], onDelete: Restrict)
+  quantity            Int
+  unitPriceMinor      Int
+  discountMinor       Int           @default(0)
+  lineTotalMinor      Int
+
+  @@map("order_items")
+}
+
+model PaymentAttempt {
+  id                    String   @id @default(uuid())
+  orderId               String
+  order                 Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  success               Boolean
+  providerTransactionId String?
+  failureReason         String?
+  idempotencyKey        String?
+  createdAt             DateTime @default(now())
+
+  @@map("payment_attempts")
+}
+
+model EmailLog {
+  id           String      @id @default(uuid())
+  orderId      String
+  order        Order       @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  recipient    String
+  subject      String
+  status       EmailStatus @default(QUEUED)
+  attempts     Int         @default(0)
+  lastError    String?
+  sentAt       DateTime?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@map("email_logs")
+}
