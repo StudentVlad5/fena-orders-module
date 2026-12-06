@@ -58,7 +58,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: fena-worker
-    command: npm run start:dist/utils/worker.js
+    command: npm run start:worker
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-fena}:${POSTGRES_PASSWORD:-fena_password}@postgres:5432/${POSTGRES_DB:-fena_orders}
       REDIS_URL: redis://redis:6379

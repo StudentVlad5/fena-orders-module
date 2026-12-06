@@ -194,7 +194,7 @@ Docker Compose starts and coordinates:
 - **Prisma migrations & database seed**
 - **Express API server** (`http://localhost:4000`)
 - **Background Worker process**
-- **React Frontend** (`http://localhost:5173`)
+- **React Frontend** (`http://localhost:3000`)
 
 ### 2. Seeded Test Accounts & Coupons
 

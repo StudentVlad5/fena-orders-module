@@ -295,13 +295,14 @@ export const ordersService = {
       prisma.order.groupBy({
         by: ["currencyCode"],
         where,
+        orderBy: { currencyCode: "asc" },
         _sum: { totalMinor: true },
       }),
     ]);
 
     const totalsByCurrency: Record<string, number> = {};
     for (const group of currencyGroups) {
-      totalsByCurrency[group.currencyCode] = group._sum.totalMinor ?? 0;
+      totalsByCurrency[group.currencyCode] = group._sum?.totalMinor ?? 0;
     }
 
     return {
