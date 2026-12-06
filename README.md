@@ -220,11 +220,8 @@ npm install
 npx prisma migrate deploy
 npx prisma db seed
 
-# Terminal 1 — Express API
+# Starts both Express API and BullMQ Background Worker concurrently
 npm run dev
-
-# Terminal 2 — Background Worker
-npm run worker
 ```
 
 ### 2. Frontend
