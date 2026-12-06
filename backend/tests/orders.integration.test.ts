@@ -1,12 +1,14 @@
 import crypto from "node:crypto";
+import { Worker } from "bullmq";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { env } from "../src/config/env.js";
 import { prisma } from "../src/config/prisma.js";
 import { redis } from "../src/config/redis.js";
 import {
-  orderExpirationQueue,
   orderEmailQueue,
+  orderExpirationQueue,
 } from "../src/queues/order.queues.js";
 import { emailService } from "../src/services/email.service.js";
 import {
@@ -20,17 +22,28 @@ const app = createApp();
 describe("Orders & Payments Integration Tests", () => {
   let testCustomerEmail: string;
   let limitedProductId: string;
+  let expiredCouponCode: string;
 
   beforeAll(async () => {
     const suffix = Date.now();
     testCustomerEmail = `test.buyer.${suffix}@example.co.uk`;
+    expiredCouponCode = `EXPIRED_${suffix}`;
 
-    await prisma.customer.create({
+    const customer = await prisma.customer.create({
       data: {
         name: "Integration Test Buyer",
         email: testCustomerEmail,
         deliveryCountryCode: "GB",
         orderCurrencyCode: "GBP",
+      },
+    });
+
+    await prisma.discountCoupon.create({
+      data: {
+        code: expiredCouponCode,
+        discountPercentage: 15,
+        expired: true,
+        customerId: customer.id,
       },
     });
 
@@ -50,6 +63,8 @@ describe("Orders & Payments Integration Tests", () => {
   });
 
   afterAll(async () => {
+    await emailService.setSimulateFailure(false);
+
     await prisma.emailLog.deleteMany({
       where: { order: { customer: { email: testCustomerEmail } } },
     });
@@ -60,6 +75,9 @@ describe("Orders & Payments Integration Tests", () => {
       where: { order: { customer: { email: testCustomerEmail } } },
     });
     await prisma.order.deleteMany({
+      where: { customer: { email: testCustomerEmail } },
+    });
+    await prisma.discountCoupon.deleteMany({
       where: { customer: { email: testCustomerEmail } },
     });
     await prisma.product.deleteMany({
@@ -73,6 +91,30 @@ describe("Orders & Payments Integration Tests", () => {
     await orderEmailQueue.close();
     await prisma.$disconnect();
     await redis.quit();
+  });
+
+  it("rejects unknown customer email and invalid or expired coupons", async () => {
+    const unknownCustomerRes = await request(app)
+      .post("/api/orders")
+      .set("Idempotency-Key", crypto.randomUUID())
+      .send({
+        customerEmail: "nonexistent.user@example.com",
+        items: [{ productId: limitedProductId, quantity: 1 }],
+      });
+
+    expect(unknownCustomerRes.status).toBe(404);
+
+    const expiredCouponRes = await request(app)
+      .post("/api/orders")
+      .set("Idempotency-Key", crypto.randomUUID())
+      .send({
+        customerEmail: testCustomerEmail,
+        items: [{ productId: limitedProductId, quantity: 1 }],
+        couponCode: expiredCouponCode,
+      });
+
+    expect(expiredCouponRes.status).toBe(400);
+    expect(expiredCouponRes.body.error).toMatch(/expired/i);
   });
 
   it("prevents overselling under concurrent requests for the last unit in stock", async () => {
@@ -101,7 +143,7 @@ describe("Orders & Payments Integration Tests", () => {
     expect(updatedProduct.inStock).toBe(0);
   });
 
-  it("enforces Idempotency-Key, queues confirmation email, and processes full refund", async () => {
+  it("enforces Idempotency-Key, handles concurrent payments, queues confirmation email, and processes full refund", async () => {
     const existingOrder = await prisma.order.findFirstOrThrow({
       where: {
         customer: { email: testCustomerEmail },
@@ -109,14 +151,14 @@ describe("Orders & Payments Integration Tests", () => {
       },
     });
 
-    // Перевіряємо, що при створенні встановлено ~10-хвилинний термін оплати
+    // Verify ~10-minute payment window is set upon order creation
     const ttlMs =
       new Date(existingOrder.expiresAt).getTime() -
       new Date(existingOrder.createdAt).getTime();
     expect(ttlMs).toBeGreaterThanOrEqual(9 * 60 * 1000);
     expect(ttlMs).toBeLessThanOrEqual(11 * 60 * 1000);
 
-    // Невдала спроба оплати залишає статус PENDING
+    // Failed payment attempt keeps order status as PENDING
     const failRes = await request(app)
       .post(`/api/orders/${existingOrder.id}/pay`)
       .set("Idempotency-Key", crypto.randomUUID())
@@ -125,18 +167,28 @@ describe("Orders & Payments Integration Tests", () => {
     expect(failRes.status).toBe(200);
     expect(failRes.body.status).toBe(OrderStatusEnum.PENDING);
 
-    // Успішна оплата
+    // Concurrent payment requests with distinct keys: only one succeeds, the other gets 409 Conflict
     const paymentIdempotencyKey = crypto.randomUUID();
-    const payRes1 = await request(app)
-      .post(`/api/orders/${existingOrder.id}/pay`)
-      .set("Idempotency-Key", paymentIdempotencyKey)
-      .send({ outcome: PaymentOutcomeEnum.SUCCESS });
+    const [concurrentPay1, concurrentPay2] = await Promise.all([
+      request(app)
+        .post(`/api/orders/${existingOrder.id}/pay`)
+        .set("Idempotency-Key", paymentIdempotencyKey)
+        .send({ outcome: PaymentOutcomeEnum.SUCCESS }),
+      request(app)
+        .post(`/api/orders/${existingOrder.id}/pay`)
+        .set("Idempotency-Key", crypto.randomUUID())
+        .send({ outcome: PaymentOutcomeEnum.SUCCESS }),
+    ]);
 
-    expect(payRes1.status).toBe(200);
-    expect(payRes1.body.status).toBe(OrderStatusEnum.PAID);
-    expect(payRes1.body.paymentTransactionId).toMatch(/^txn_fena_/);
+    const payStatuses = [concurrentPay1.status, concurrentPay2.status].sort();
+    expect(payStatuses).toEqual([200, 409]);
 
-    // Перевіряємо створення запису на відправку email у БД та задачі у черзі BullMQ
+    const successfulPayRes =
+      concurrentPay1.status === 200 ? concurrentPay1 : concurrentPay2;
+    expect(successfulPayRes.body.status).toBe(OrderStatusEnum.PAID);
+    expect(successfulPayRes.body.paymentTransactionId).toMatch(/^txn_fena_/);
+
+    // Verify email log creation in DB
     const emailLog = await prisma.emailLog.findFirstOrThrow({
       where: { orderId: existingOrder.id },
     });
@@ -145,36 +197,38 @@ describe("Orders & Payments Integration Tests", () => {
       emailLog.status,
     );
 
-    // Перевіряємо безпосередню роботу emailService (успіх + симуляція збою SMTP)
-    emailService.setSimulateFailure(false);
+    // Verify direct emailService behavior (success + simulated SMTP 503 failure)
+    await emailService.setSimulateFailure(false);
     await expect(
       emailService.sendSimulatedEmail({
+        idempotencyKey: `test-email-ok-${Date.now()}`,
         to: testCustomerEmail,
         subject: emailLog.subject,
         body: "Test confirmation",
       }),
     ).resolves.toBeUndefined();
 
-    emailService.setSimulateFailure(true);
+    await emailService.setSimulateFailure(true);
     await expect(
       emailService.sendSimulatedEmail({
+        idempotencyKey: `test-email-fail-${Date.now()}`,
         to: testCustomerEmail,
         subject: emailLog.subject,
         body: "Test failure",
       }),
     ).rejects.toThrow(/503/);
-    emailService.setSimulateFailure(false);
+    await emailService.setSimulateFailure(false);
 
-    // Повторний запит із тим самим Idempotency-Key повертає кеш
-    const payRes2 = await request(app)
+    // Replaying the same Idempotency-Key returns the cached response
+    const payReplayRes = await request(app)
       .post(`/api/orders/${existingOrder.id}/pay`)
       .set("Idempotency-Key", paymentIdempotencyKey)
       .send({ outcome: PaymentOutcomeEnum.SUCCESS });
 
-    expect(payRes2.status).toBe(200);
-    expect(payRes2.headers["x-idempotent-replay"]).toBe("true");
+    expect(payReplayRes.status).toBe(200);
+    expect(payReplayRes.headers["x-idempotent-replay"]).toBe("true");
 
-    // Повний рефанд повертає кошти та відновлює залишок
+    // Full refund returns funds and restores reserved stock
     const refundRes = await request(app)
       .post(`/api/orders/${existingOrder.id}/refund`)
       .set("Idempotency-Key", crypto.randomUUID())
@@ -183,6 +237,14 @@ describe("Orders & Payments Integration Tests", () => {
     expect(refundRes.status).toBe(200);
     expect(refundRes.body.status).toBe(OrderStatusEnum.REFUNDED);
 
+    // Duplicate refund attempt is rejected with 409 Conflict
+    const duplicateRefundRes = await request(app)
+      .post(`/api/orders/${existingOrder.id}/refund`)
+      .set("Idempotency-Key", crypto.randomUUID())
+      .send({});
+
+    expect(duplicateRefundRes.status).toBe(409);
+
     const restoredProduct = await prisma.product.findUniqueOrThrow({
       where: { id: limitedProductId },
     });
@@ -190,7 +252,7 @@ describe("Orders & Payments Integration Tests", () => {
   });
 
   it("rejects payment on the 11th minute, marks order EXPIRED, and restores reserved stock", async () => {
-    // 1. Створюємо нове замовлення (залишок стає 0)
+    // 1. Create a new order (stock becomes 0)
     const createRes = await request(app)
       .post("/api/orders")
       .set("Idempotency-Key", crypto.randomUUID())
@@ -207,17 +269,17 @@ describe("Orders & Payments Integration Tests", () => {
     });
     expect(reservedProduct.inStock).toBe(0);
 
-    // 2. Імітуємо 11-ту хвилину після створення замовлення (expiresAt у минулому)
+    // 2. Simulate 11th minute after creation (expiresAt in the past)
     const elevenMinutesAgo = new Date(Date.now() - 11 * 60 * 1000);
     await prisma.order.update({
       where: { id: orderId },
       data: {
         createdAt: elevenMinutesAgo,
-        expiresAt: new Date(elevenMinutesAgo.getTime() + 10 * 60 * 1000), // прострочено на 1 хв
+        expiresAt: new Date(elevenMinutesAgo.getTime() + 10 * 60 * 1000),
       },
     });
 
-    // 3. Спроба оплатити на 11-й хвилині має повернути помилку 409
+    // 3. Payment attempt on the 11th minute must fail with 409 Conflict
     const latePayRes = await request(app)
       .post(`/api/orders/${orderId}/pay`)
       .set("Idempotency-Key", crypto.randomUUID())
@@ -226,7 +288,7 @@ describe("Orders & Payments Integration Tests", () => {
     expect(latePayRes.status).toBe(409);
     expect(latePayRes.body.error).toMatch(/expired/i);
 
-    // 4. Замовлення переведено в EXPIRED, а товар повернувся на склад (inStock === 1)
+    // 4. Order transitions to EXPIRED and reserved stock is restored (inStock === 1)
     const finalOrder = await prisma.order.findUniqueOrThrow({
       where: { id: orderId },
     });
@@ -236,5 +298,103 @@ describe("Orders & Payments Integration Tests", () => {
       where: { id: limitedProductId },
     });
     expect(restoredProduct.inStock).toBe(1);
+  });
+
+  it("processes email job via BullMQ worker, retries after transient SMTP failure, and marks EmailLog SENT", async () => {
+    // 1. Create and pay order to enqueue an email job
+    const createRes = await request(app)
+      .post("/api/orders")
+      .set("Idempotency-Key", crypto.randomUUID())
+      .send({
+        customerEmail: testCustomerEmail,
+        items: [{ productId: limitedProductId, quantity: 1 }],
+      })
+      .expect(201);
+
+    const orderId = createRes.body.id;
+
+    await request(app)
+      .post(`/api/orders/${orderId}/pay`)
+      .set("Idempotency-Key", crypto.randomUUID())
+      .send({ outcome: PaymentOutcomeEnum.SUCCESS })
+      .expect(200);
+
+    const initialLog = await prisma.emailLog.findFirstOrThrow({
+      where: { orderId },
+    });
+    expect(initialLog.status).toBe(EmailStatusEnum.QUEUED);
+
+    // 2. Simulate SMTP failure on the first worker attempt
+    await emailService.setSimulateFailure(true);
+    let attemptsCount = 0;
+
+    const testEmailWorker = new Worker(
+      "order-emails",
+      async (job) => {
+        if (job.data.emailLogId !== initialLog.id) return;
+
+        attemptsCount += 1;
+        const log = await prisma.emailLog.update({
+          where: { id: initialLog.id },
+          data: { attempts: { increment: 1 } },
+        });
+
+        try {
+          await emailService.sendSimulatedEmail({
+            idempotencyKey: log.id,
+            to: log.recipient,
+            subject: log.subject,
+            body: `Order confirmation email for ${log.orderId}`,
+          });
+
+          await prisma.emailLog.update({
+            where: { id: log.id },
+            data: {
+              status: EmailStatusEnum.SENT,
+              sentAt: new Date(),
+              lastError: null,
+            },
+          });
+        } catch (err) {
+          const errorMessage =
+            err instanceof Error ? err.message : "SMTP error";
+          await prisma.emailLog.update({
+            where: { id: log.id },
+            data: { status: EmailStatusEnum.QUEUED, lastError: errorMessage },
+          });
+          // Recover SMTP before BullMQ executes the retry attempt
+          await emailService.setSimulateFailure(false);
+          throw err;
+        }
+      },
+      {
+        connection: { url: env.REDIS_URL },
+        settings: {
+          backoffStrategy: () => 100,
+        },
+      },
+    );
+
+    try {
+      // 3. Wait until BullMQ retries the job and transitions EmailLog to SENT
+      const deadline = Date.now() + 8000;
+      let finalLog = initialLog;
+
+      while (Date.now() < deadline) {
+        finalLog = await prisma.emailLog.findUniqueOrThrow({
+          where: { id: initialLog.id },
+        });
+        if (finalLog.status === EmailStatusEnum.SENT) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+
+      expect(attemptsCount).toBeGreaterThanOrEqual(2);
+      expect(finalLog.status).toBe(EmailStatusEnum.SENT);
+      expect(finalLog.attempts).toBeGreaterThanOrEqual(2);
+      expect(finalLog.sentAt).not.toBeNull();
+    } finally {
+      await emailService.setSimulateFailure(false);
+      await testEmailWorker.close(true);
+    }
   });
 });

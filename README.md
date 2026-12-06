@@ -95,7 +95,7 @@ The application separates **local runtime services**, **simulated external adapt
 
 | Area                 | Technologies                        |
 | :------------------- | :---------------------------------- |
-| **Backend runtime**  | Node.js 20, TypeScript              |
+| **Backend runtime**  | Node.js 22, TypeScript              |
 | **API & Validation** | Express, Zod                        |
 | **ORM & Database**   | Prisma, PostgreSQL 16               |
 | **Cache & Queues**   | Redis 7, BullMQ, ioredis            |
