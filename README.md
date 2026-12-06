@@ -1,5 +1,7 @@
 # Fena — Orders Management Module
 
+**Source Code:** [https://github.com/StudentVlad5/fena-orders-module](https://github.com/StudentVlad5/fena-orders-module)
+
 A full-stack e-commerce Orders Management module built with **Node.js, Express, TypeScript, PostgreSQL, Prisma, Redis, BullMQ, React, Vite, Tailwind CSS, and TanStack Query**.
 
 The application demonstrates reliable order processing, inventory management, payment/refund workflows, asynchronous notifications, and defensive backend engineering. It includes financial calculations in minor currency units, transactional stock updates, Redis-backed HTTP idempotency, delayed order expiration, a periodic overdue-order sweep, and retryable email jobs.
@@ -23,32 +25,43 @@ The application demonstrates reliable order processing, inventory management, pa
 
 ## Architecture Overview
 
-The application is organized into three runtime services coordinated through PostgreSQL and Redis:
+The application separates **local runtime services**, **simulated external adapters**, and **production deployment equivalents**:
 
 ```text
-┌──────────────────────┐       HTTP / REST        ┌──────────────────────────────┐
-│    React Frontend    │ ────────────────────────► │       Express API Server     │
-│ Vite / TanStack Query│  Idempotency-Key header  │ Routes → Controllers → Svc  │
-└──────────────────────┘                          └──────────────┬───────────────┘
-                                                                 │
-                                      ┌──────────────────────────┴────────────────────┐
-                                      ▼                                               ▼
-                         ┌─────────────────────────┐                    ┌─────────────────────────┐
-                         │      PostgreSQL 16      │                    │         Redis 7         │
-                         │ • Orders and inventory  │                    │ • HTTP idempotency      │
-                         │ • Payments and refunds  │                    │ • BullMQ queues         │
-                         │ • Email audit records   │                    │ • Lua-safe worker locks │
-                         └────────────▲────────────┘                    └────────────▲────────────┘
-                                      │                                               │
-                                      └──────────────────────┬────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                           LOCAL / DOCKER COMPOSE RUNTIME                               │
+│                                                                                        │
+│  ┌──────────────────────┐       HTTP / REST        ┌────────────────────────────────┐  │
+│  │    React Frontend    │ ───────────────────────► │       Express API Server       │  │
+│  │   (Vite / Nginx)     │  Idempotency-Key header  │  Routes → Controllers → Svc    │  │
+│  └──────────────────────┘                          └───────────────┬────────────────┘  │
+│                                                                    │                   │
+│                                    ┌───────────────────────────────┴────────────────┐  │
+│                                    ▼                                                ▼  │
+│                       ┌─────────────────────────┐                      ┌────────────┴─────────────┐
+│                       │      PostgreSQL 16      │                      │         Redis 7          │
+│                       │ • Orders & inventory    │                      │ • HTTP idempotency       │
+│                       │ • Coupons & payments    │                      │ • BullMQ queues          │
+│                       │ • Email audit records   │                      │ • Lua-safe worker locks  │
+│                       └────────────▲────────────┘                      └────────────▲─────────────┘
+│                                    │                                                │  │
+│                                    └───────────────────────┬────────────────────────┘  │
+│                                                            │                           │
+│                                             ┌──────────────┴──────────────┐            │
+│                                             │    Background Worker        │            │
+│                                             │ • Delayed order expiration  │            │
+│                                             │ • Periodic overdue sweep    │            │
+│                                             │ • Retryable email jobs      │            │
+│                                             └──────────────┬──────────────┘            │
+└────────────────────────────────────────────────────────────┼───────────────────────────┘
                                                              │
-                                              ┌──────────────┴──────────────┐
-                                              │    Background Worker       │
-                                              │ • Delayed order expiration  │
-                                              │ • Periodic overdue sweep   │
-                                              │ • Asynchronous email jobs  │
-                                              │ • Retry and structured logs│
-                                              └────────────────────────────┘
+                    ┌────────────────────────────────────────┴────────────────────────────────────────┐
+                    ▼                                                                                 ▼
+┌───────────────────────────────────────────────────────┐   ┌───────────────────────────────────────────────────────┐
+│              SIMULATED ADAPTERS (IN-APP)              │   │              SIMULATED ADAPTERS (IN-APP)              │
+│ • Payment Gateway Simulator (SUCCESS / FAILURE)       │   │ • SMTP Outbox Simulator (toggleable 503 via Redis)    │
+│   ↳ Production target: Fena / Stripe + Webhooks       │   │   ↳ Production target: AWS SES / SendGrid + Outbox    │
+└───────────────────────────────────────────────────────┘   └───────────────────────────────────────────────────────┘
 ```
 
 ### Layered Code Organization
@@ -185,6 +198,7 @@ The background worker process (`backend/src/utils/worker.ts`) runs three coordin
 From the repository root:
 
 ```bash
+cp .env.example .env
 docker compose up --build
 ```
 
@@ -238,6 +252,8 @@ npm run dev
 ## Running Tests
 
 ### Backend Tests
+
+Ensure the Docker Compose stack is running (so PostgreSQL with applied migrations and Redis are available):
 
 ```bash
 cd backend
@@ -301,3 +317,10 @@ Runs unit tests for currency and UTC date formatting utilities (`tests/formatter
 - **Multi-Warehouse Inventory:** Introduce warehouse-specific stock tables (`WarehouseStock`) and explicit time-bound `StockReservation` records.
 - **Advanced Promotions & Tax Rules:** Support fixed-amount coupons, per-customer redemption limits, minimum order thresholds, and product-level VAT categories (standard, reduced, zero-rated).
 - **Authentication, RBAC & Operations Tooling:** Add JWT/OAuth role-based access control separating customer portals from admin operations, including one-click manual retry actions for `FAILED` email jobs.
+
+## AI-Assisted Development
+
+AI tools (ChatGPT, Gemini, and GitHub Copilot) were used as engineering accelerators while keeping architectural design and critical concurrency logic under manual control:
+
+- **Where AI accelerated delivery:** Scaffolding Prisma schema migrations, Zod validation schemas, Express route/controller boilerplate, Vitest integration test fixtures, and auditing Docker/TypeScript build configurations.
+- **Manual architecture & verification:** Financial arithmetic in integer minor units, atomic conditional database updates (`updateMany`) for stock overselling and single-use coupon locking, Redis Lua compare-and-delete lock ownership, sequential graceful shutdown ordering, and end-to-end runtime validation.
