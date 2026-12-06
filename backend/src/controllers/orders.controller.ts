@@ -31,8 +31,19 @@ export const ordersController = {
           ? (statusParam as OrderStatusEnum)
           : undefined;
 
-      const orders = await ordersService.listOrders(status);
-      res.json(orders);
+      const customerId = req.query.customerId
+        ? String(req.query.customerId)
+        : undefined;
+      const page = req.query.page ? Number(req.query.page) : 1;
+      const limit = req.query.limit ? Number(req.query.limit) : 10;
+
+      const result = await ordersService.listOrders({
+        status,
+        customerId,
+        page,
+        limit,
+      });
+      res.json(result);
     } catch (err) {
       next(err);
     }

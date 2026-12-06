@@ -1,8 +1,9 @@
 import { Request, Response, NextFunction } from "express";
 import { redis } from "../config/redis.js";
 import { IdempotencyCachedResponse } from "../types/payment.types.js";
+import { APP_CONSTANTS } from "../config/constants.js";
 
-const IDEMPOTENCY_TTL_SECONDS = 60 * 60 * 24; // 24 hours
+const IDEMPOTENCY_TTL_SECONDS = APP_CONSTANTS.IDEMPOTENCY_CACHE_TTL_SEC; // 24 hours
 
 export function idempotencyMiddleware(
   req: Request,
@@ -45,7 +46,7 @@ export function idempotencyMiddleware(
         status: "IN_PROGRESS",
       } satisfies IdempotencyCachedResponse),
       "EX",
-      60,
+      APP_CONSTANTS.IDEMPOTENCY_LOCK_TTL_SEC,
       "NX",
     );
 

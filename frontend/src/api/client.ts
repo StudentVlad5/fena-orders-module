@@ -1,5 +1,10 @@
 import axios from "axios";
-import type { Customer, Order, Product } from "../types/models";
+import type {
+  Customer,
+  Order,
+  PaginatedOrdersResponse,
+  Product,
+} from "../types/models";
 import type { OrderStatusEnum, PaymentOutcomeEnum } from "../types/enums";
 
 const baseURL = import.meta.env.VITE_API_URL || "http://localhost:4000/api";
@@ -34,9 +39,14 @@ export const api = {
     return data;
   },
 
-  async getOrders(status?: OrderStatusEnum): Promise<Order[]> {
-    const { data } = await http.get<Order[]>("/orders", {
-      params: status ? { status } : undefined,
+  async getOrders(params?: {
+    status?: OrderStatusEnum;
+    customerId?: string;
+    page?: number;
+    limit?: number;
+  }): Promise<PaginatedOrdersResponse> {
+    const { data } = await http.get<PaginatedOrdersResponse>("/orders", {
+      params,
     });
     return data;
   },

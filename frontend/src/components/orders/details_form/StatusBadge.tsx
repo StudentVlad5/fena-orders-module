@@ -1,4 +1,4 @@
-import { EmailStatusEnum, OrderStatusEnum } from "../types/enums";
+import { EmailStatusEnum, OrderStatusEnum } from "../../../types/enums";
 
 const ORDER_BADGE_STYLES: Record<OrderStatusEnum, string> = {
   [OrderStatusEnum.PENDING]: "bg-amber-100 text-amber-800 border-amber-200",

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { EmailStatus, OrderStatus } from "@prisma/client";
+import { EmailStatus, OrderStatus, Prisma } from "@prisma/client";
 import { prisma } from "../config/prisma.js";
 import {
   EmailNotificationTypeEnum,
@@ -8,6 +8,14 @@ import {
 import { BusinessError } from "../types/errors.js";
 import { ordersService } from "./orders.service.js";
 import { enqueueOrderEmail } from "../queues/order.queues.js";
+import { APP_CONSTANTS } from "../config/constants.js";
+
+const ORDER_DETAILS_INCLUDE = {
+  customer: true,
+  items: true,
+  paymentAttempts: { orderBy: { createdAt: "desc" } },
+  emailLogs: { orderBy: { createdAt: "desc" } },
+} satisfies Prisma.OrderInclude;
 
 export const paymentsService = {
   async simulatePayment(
@@ -54,16 +62,11 @@ export const paymentsService = {
 
       return prisma.order.findUnique({
         where: { id: orderId },
-        include: {
-          customer: true,
-          items: true,
-          paymentAttempts: { orderBy: { createdAt: "desc" } },
-          emailLogs: { orderBy: { createdAt: "desc" } },
-        },
+        include: ORDER_DETAILS_INCLUDE,
       });
     }
 
-    const providerTransactionId = `txn_fena_${crypto.randomUUID()}`;
+    const providerTransactionId = `${APP_CONSTANTS.PAYMENT_TXN_PREFIX}_${crypto.randomUUID()}`;
 
     const { updatedOrder, emailLog } = await prisma.$transaction(async (tx) => {
       const updated = await tx.order.updateMany({
@@ -111,12 +114,7 @@ export const paymentsService = {
 
       const fullOrder = await tx.order.findUniqueOrThrow({
         where: { id: orderId },
-        include: {
-          customer: true,
-          items: true,
-          paymentAttempts: { orderBy: { createdAt: "desc" } },
-          emailLogs: { orderBy: { createdAt: "desc" } },
-        },
+        include: ORDER_DETAILS_INCLUDE,
       });
 
       return { updatedOrder: fullOrder, emailLog: createdEmailLog };
@@ -155,7 +153,7 @@ export const paymentsService = {
       );
     }
 
-    const refundTransactionId = `ref_fena_${crypto.randomUUID()}`;
+    const refundTransactionId = `${APP_CONSTANTS.REFUND_TXN_PREFIX}_${crypto.randomUUID()}`;
 
     const { refundedOrder, emailLog } = await prisma.$transaction(
       async (tx) => {
@@ -182,6 +180,15 @@ export const paymentsService = {
           });
         }
 
+        // Releasing a one-time coupon upon a full return of an order
+        await tx.discountCoupon.updateMany({
+          where: { usedInOrderId: orderId },
+          data: {
+            usedInOrderId: null,
+            usedAt: null,
+          },
+        });
+
         const createdEmailLog = await tx.emailLog.create({
           data: {
             orderId,
@@ -193,12 +200,7 @@ export const paymentsService = {
 
         const fullOrder = await tx.order.findUniqueOrThrow({
           where: { id: orderId },
-          include: {
-            customer: true,
-            items: true,
-            paymentAttempts: { orderBy: { createdAt: "desc" } },
-            emailLogs: { orderBy: { createdAt: "desc" } },
-          },
+          include: ORDER_DETAILS_INCLUDE,
         });
 
         return { refundedOrder: fullOrder, emailLog: createdEmailLog };

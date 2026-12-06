@@ -1,3 +1,5 @@
+import { OrderStatusEnum } from "./enums";
+
 export interface CreateOrderItemDto {
   productId: string;
   quantity: number;
@@ -46,4 +48,20 @@ export interface OrderPricingResult {
 
 export interface ExpireOrderJobData {
   orderId: string;
+}
+
+export interface ListOrdersQueryDto {
+  status?: OrderStatusEnum;
+  customerId?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface PaginatedOrdersResponse<T> {
+  items: T[];
+  totalCount: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  totalsByCurrency: Record<string, number>;
 }

@@ -2,16 +2,30 @@ import { useState } from "react";
 import { CreateOrderPage } from "./pages/CreateOrderPage";
 import { OrdersListPage } from "./pages/OrdersListPage";
 import { OrderDetailsPage } from "./pages/OrderDetailsPage";
+import {
+  ToastContainer,
+  type ToastMessage,
+  type ToastType,
+} from "./components/UI/Toast/Toast";
 
 type ActiveTab = "create" | "list" | "details";
 
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("create");
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const openOrderDetails = (orderId: string) => {
     setSelectedOrderId(orderId);
     setActiveTab("details");
+  };
+
+  const notify = (type: ToastType, text: string) => {
+    setToasts((prev) => [...prev, { id: crypto.randomUUID(), type, text }]);
+  };
+
+  const dismissToast = (id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
   return (
@@ -32,7 +46,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setActiveTab("create")}
-              className={`px-3.5 py-2 rounded-lg text-sm font-medium transition ${
+              className={`px-3.5 py-2 rounded-lg text-sm font-medium transition cursor-pointer ${
                 activeTab === "create"
                   ? "bg-indigo-600 text-white"
                   : "bg-slate-100 text-slate-700 hover:bg-slate-200"
@@ -43,7 +57,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setActiveTab("list")}
-              className={`px-3.5 py-2 rounded-lg text-sm font-medium transition ${
+              className={`px-3.5 py-2 rounded-lg text-sm font-medium transition cursor-pointer ${
                 activeTab === "list" || activeTab === "details"
                   ? "bg-indigo-600 text-white"
                   : "bg-slate-100 text-slate-700 hover:bg-slate-200"
@@ -57,7 +71,10 @@ export function App() {
 
       <main className="max-w-6xl mx-auto px-4 py-6">
         {activeTab === "create" && (
-          <CreateOrderPage onOrderCreated={openOrderDetails} />
+          <CreateOrderPage
+            onOrderCreated={openOrderDetails}
+            onNotify={notify}
+          />
         )}
         {activeTab === "list" && (
           <OrdersListPage onSelectOrder={openOrderDetails} />
@@ -66,9 +83,12 @@ export function App() {
           <OrderDetailsPage
             orderId={selectedOrderId}
             onBack={() => setActiveTab("list")}
+            onNotify={notify}
           />
         )}
       </main>
+
+      <ToastContainer onDismiss={dismissToast} toasts={toasts} />
     </div>
   );
 }

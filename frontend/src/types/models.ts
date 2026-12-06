@@ -25,8 +25,10 @@ export interface CategoryDict {
 export interface DiscountCoupon {
   id: string;
   code: string;
-  expired: boolean;
   discountPercentage: number;
+  expired: boolean;
+  usedAt?: string | null;
+  usedInOrderId?: string | null;
   categoryCode: string | null;
 }
 
@@ -114,4 +116,13 @@ export interface Order {
 export interface CartItem {
   product: Product;
   quantity: number;
+}
+
+export interface PaginatedOrdersResponse {
+  items: Order[];
+  totalCount: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  totalsByCurrency: Record<string, number>;
 }

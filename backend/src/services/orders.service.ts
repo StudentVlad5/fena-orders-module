@@ -1,11 +1,12 @@
 import { OrderStatus } from "@prisma/client";
 import { prisma } from "../config/prisma.js";
 import { env } from "../config/env.js";
-import { CurrencyCodeEnum, OrderStatusEnum } from "../types/enums.js";
-import { CreateOrderDto } from "../types/order.types.js";
+import { CurrencyCodeEnum } from "../types/enums.js";
+import { CreateOrderDto, ListOrdersQueryDto } from "../types/order.types.js";
 import { BusinessError } from "../types/errors.js";
 import { pricingService } from "./pricing.service.js";
 import { scheduleOrderExpiration } from "../queues/order.queues.js";
+import { APP_CONSTANTS } from "../config/constants.js";
 
 export const ordersService = {
   async createOrder(input: CreateOrderDto) {
@@ -61,12 +62,25 @@ export const ordersService = {
         );
       }
 
+      if (product.allowSellingWhenOutOfStock) {
+        const maxAllowed =
+          Math.max(0, product.inStock) +
+          APP_CONSTANTS.MAX_BACKORDER_QUANTITY_PER_ITEM;
+        if (quantity > maxAllowed) {
+          throw new BusinessError(
+            400,
+            `Backorder limit exceeded for "${product.name}". Maximum allowed quantity is ${maxAllowed}.`,
+          );
+        }
+      }
+
       return {
         productId: product.id,
         productName: product.name,
         categoryCode: product.categoryCode,
         quantity,
         unitPriceMinor,
+        inStock: product.inStock,
         allowSellingWhenOutOfStock: product.allowSellingWhenOutOfStock,
       };
     });
@@ -87,6 +101,12 @@ export const ordersService = {
       if (coupon.expired) {
         throw new BusinessError(400, `Coupon "${coupon.code}" has expired.`);
       }
+      if (coupon.usedInOrderId) {
+        throw new BusinessError(
+          400,
+          `Coupon "${coupon.code}" has already been used or reserved in another order.`,
+        );
+      }
 
       appliedCoupon = coupon;
     }
@@ -100,7 +120,7 @@ export const ordersService = {
     const expiresAt = new Date(
       Date.now() + env.ORDER_EXPIRATION_MINUTES * 60 * 1000,
     );
-    const orderNumber = `ORD-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+    const orderNumber = `${APP_CONSTANTS.ORDER_PREFIX}-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
 
     const order = await prisma.$transaction(async (tx) => {
       for (const item of pricedItems) {
@@ -129,7 +149,7 @@ export const ordersService = {
         }
       }
 
-      return tx.order.create({
+      const createdOrder = await tx.order.create({
         data: {
           orderNumber,
           customerId: customer.id,
@@ -163,6 +183,30 @@ export const ordersService = {
           emailLogs: true,
         },
       });
+
+      // Атомарно прив'язуємо купон до створеного замовлення (захист від паралельного використання)
+      if (appliedCoupon) {
+        const couponLock = await tx.discountCoupon.updateMany({
+          where: {
+            id: appliedCoupon.id,
+            expired: false,
+            usedInOrderId: null,
+          },
+          data: {
+            usedInOrderId: createdOrder.id,
+            usedAt: new Date(),
+          },
+        });
+
+        if (couponLock.count === 0) {
+          throw new BusinessError(
+            400,
+            `Coupon "${appliedCoupon.code}" has already been used or reserved in another order.`,
+          );
+        }
+      }
+
+      return createdOrder;
     });
 
     await scheduleOrderExpiration(order.id);
@@ -206,6 +250,15 @@ export const ordersService = {
         });
       }
 
+      // Звільняємо зарезервований купон, оскільки замовлення прострочене
+      await tx.discountCoupon.updateMany({
+        where: { usedInOrderId: order.id },
+        data: {
+          usedInOrderId: null,
+          usedAt: null,
+        },
+      });
+
       await tx.customer.update({
         where: { id: order.customerId },
         data: { abandonedOrdersCount: { increment: 1 } },
@@ -215,17 +268,50 @@ export const ordersService = {
     });
   },
 
-  async listOrders(status?: OrderStatusEnum) {
-    return prisma.order.findMany({
-      where: status ? { status: status as OrderStatus } : undefined,
-      include: {
-        customer: {
-          select: { id: true, name: true, email: true },
+  async listOrders(query: ListOrdersQueryDto) {
+    const page = Math.max(1, query.page ?? 1);
+    const limit = Math.min(100, Math.max(1, query.limit ?? 10));
+    const skip = (page - 1) * limit;
+
+    const where = {
+      ...(query.status ? { status: query.status as OrderStatus } : {}),
+      ...(query.customerId ? { customerId: query.customerId } : {}),
+    };
+
+    const [items, totalCount, currencyGroups] = await prisma.$transaction([
+      prisma.order.findMany({
+        where,
+        include: {
+          customer: {
+            select: { id: true, name: true, email: true },
+          },
+          items: true,
         },
-        items: true,
-      },
-      orderBy: { createdAt: "desc" },
-    });
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+      }),
+      prisma.order.count({ where }),
+      prisma.order.groupBy({
+        by: ["currencyCode"],
+        where,
+        _sum: { totalMinor: true },
+      }),
+    ]);
+
+    const totalsByCurrency: Record<string, number> = {};
+    for (const group of currencyGroups) {
+      totalsByCurrency[group.currencyCode] = group._sum.totalMinor ?? 0;
+    }
+
+    return {
+      items,
+      totalCount,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(totalCount / limit)),
+      totalsByCurrency,
+    };
   },
 
   async getOrderById(orderId: string) {

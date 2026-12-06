@@ -3,6 +3,7 @@ import { redis } from "../config/redis.js";
 import { env } from "../config/env.js";
 import { ExpireOrderJobData } from "../types/order.types.js";
 import { SendOrderEmailJobData } from "../types/payment.types.js";
+import { APP_CONSTANTS } from "../config/constants.js";
 
 export const EXPIRATION_QUEUE_NAME = "order-expiration";
 export const EMAIL_QUEUE_NAME = "order-emails";
@@ -19,10 +20,10 @@ export const orderEmailQueue = new Queue<SendOrderEmailJobData>(
   {
     connection: redis,
     defaultJobOptions: {
-      attempts: 4,
+      attempts: APP_CONSTANTS.EMAIL_QUEUE_MAX_ATTEMPTS,
       backoff: {
         type: "exponential",
-        delay: 3000,
+        delay: APP_CONSTANTS.EMAIL_QUEUE_BACKOFF_MS,
       },
       removeOnComplete: 100,
       removeOnFail: false,

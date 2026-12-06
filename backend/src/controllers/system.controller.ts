@@ -1,14 +1,24 @@
-import { Request, Response } from "express";
+import { Request, Response, NextFunction } from "express";
 import { emailService } from "../services/email.service.js";
 
 export const systemController = {
-  getEmailSimulation(_req: Request, res: Response) {
-    res.json({ simulateEmailFailure: emailService.getSimulateFailure() });
+  async getEmailSimulation(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const simulateEmailFailure = await emailService.getSimulateFailure();
+      res.json({ simulateEmailFailure });
+    } catch (err) {
+      next(err);
+    }
   },
 
-  setEmailSimulation(req: Request, res: Response) {
-    const simulate = Boolean(req.body?.simulateEmailFailure);
-    emailService.setSimulateFailure(simulate);
-    res.json({ simulateEmailFailure: emailService.getSimulateFailure() });
+  async setEmailSimulation(req: Request, res: Response, next: NextFunction) {
+    try {
+      const simulate = Boolean(req.body?.simulateEmailFailure);
+      await emailService.setSimulateFailure(simulate);
+      const current = await emailService.getSimulateFailure();
+      res.json({ simulateEmailFailure: current });
+    } catch (err) {
+      next(err);
+    }
   },
 };

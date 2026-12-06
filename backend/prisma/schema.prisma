@@ -20,7 +20,7 @@ enum EmailStatus {
   FAILED
 }
 
-// --- Довідники (Dictionaries) ---
+// --- Reference Books (Dictionaries) ---
 
 model CurrencyDict {
   code      String        @id // "GBP", "EUR"
@@ -55,7 +55,7 @@ model CategoryDict {
   @@map("dict_categories")
 }
 
-// --- Основні бізнес-сутності ---
+// --- Core Business Entities ---
 
 model Customer {
   id                   String           @id @default(uuid())
@@ -78,12 +78,15 @@ model Customer {
 model DiscountCoupon {
   id                 String        @id @default(uuid())
   code               String
-  expired            Boolean       @default(false)
   discountPercentage Int
+  expired            Boolean       @default(false)
+  usedAt             DateTime?
+  usedInOrderId      String?       @unique
+
+  customerId         String
+  customer           Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
   categoryCode       String?
   category           CategoryDict? @relation(fields: [categoryCode], references: [code], onDelete: Restrict)
-  customerId         String
-  customer           Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict)
   orders             Order[]
 
   @@unique([customerId, code])
@@ -118,7 +121,7 @@ model Order {
   currency             CurrencyDict     @relation(fields: [currencyCode], references: [code], onDelete: Restrict)
   status               OrderStatus      @default(PENDING)
 
-  // Фінансові показники в мінорних одиницях (пенси / центи)
+  // Financial figures in minor units (pence / cents)
   subtotalMinor        Int
   discountMinor        Int              @default(0)
   taxRatePercent       Int
@@ -129,7 +132,7 @@ model Order {
   appliedCoupon        DiscountCoupon?  @relation(fields: [appliedCouponId], references: [id], onDelete: Restrict)
   appliedCouponCode    String?
 
-  // Ідентифікатори транзакцій платіжного шлюзу (без збереження даних карток)
+  // Payment gateway transaction identifiers (without storing card data)
   paymentTransactionId String?
   refundTransactionId  String?
 
