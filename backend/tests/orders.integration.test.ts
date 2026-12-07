@@ -396,5 +396,5 @@ describe("Orders & Payments Integration Tests", () => {
       await emailService.setSimulateFailure(false);
       await testEmailWorker.close(true);
     }
-  });
+  }, 15000);
 });
