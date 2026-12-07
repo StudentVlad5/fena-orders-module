@@ -23,6 +23,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: fena-redis
+    command: redis-server --appendonly yes --appendfsync everysec
     ports:
       - "6379:6379"
     volumes:
@@ -37,7 +38,6 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: fena-api
     command: sh -c "npx prisma migrate deploy && npx prisma db seed && npm run start:api"
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-fena}:${POSTGRES_PASSWORD:-fena_password}@postgres:5432/${POSTGRES_DB:-fena_orders}
@@ -57,7 +57,6 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: fena-worker
     command: npm run start:worker
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-fena}:${POSTGRES_PASSWORD:-fena_password}@postgres:5432/${POSTGRES_DB:-fena_orders}
